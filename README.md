@@ -21,6 +21,17 @@ SQL journal, worker leases and job queue for [`task-protocol`](https://github.co
 | `migrations/0001-task-journal.lisp` | sql-migrate-shaped revision metadata (`make-journal-revision`) — register when `sql-orm` + `sql-migrate` are loaded. sql-migrate 0.1.0 is in-memory `script-directory`, not a file runner. |
 | `claim-task` / `heartbeat` / `release-task` | SQLite-friendly expired-lease claim (no `SKIP LOCKED`). Postgres `SELECT … FOR UPDATE SKIP LOCKED` is a TODO. |
 
+## 0.3.0: job retention
+
+- `remove-job` and `purge-jobs` (task-protocol 0.4.0) delete the `task_job`
+  row and the job's journal rows in one transaction; this queue object's
+  subscriptions to the job end. `sql-task-journal` gets
+  `delete-task-events` (journal and lease rows). Issue
+  [#7](https://github.com/egao1980/task-backend-sql/issues/7).
+- Needs revision 0003 (`task_queue_meta`). `:ensure-schema t` (the
+  default) applies it; with `:ensure-schema nil`, apply
+  `queue-meta-revision-plist`'s `:upgrade-sql` first.
+
 ## 0.2.0 (contract): job queue
 
 `sql-job-queue` implements the task-protocol 0.3.0 job-queue generics
@@ -48,8 +59,9 @@ conformance suite. Issue [#3](https://github.com/egao1980/task-backend-sql/issue
 | `task_job` | one row per job. `submit_seq` is the FIFO key, set once at submit, so lease expiry keeps a job's place. Values (`kind`, `payload`, `result`, `failure`) are `encode-value` text |
 | `task_resource_class` | name, `job_limit`, definition `position`. Shared by every connection. Usage is `COUNT(*)` of running jobs, not a stored counter |
 | `task_journal` | (revision 0001) carries every job event: transitions and progress, `task_id` = job id, readable from a seq with `job-events :after-seq` |
-| `+job-ddl+` `+resource-class-ddl+` `+job-index-ddl+` | revision 0002 source of truth; `ensure-queue-schema` applies 0001 + 0002 |
+| `+job-ddl+` `+resource-class-ddl+` `+job-index-ddl+` | revision 0002 source of truth; `ensure-queue-schema` applies 0001 + 0002 + 0003 |
 | `migrations/0002-job-queue.lisp` | `queue-revision-plist`, down revision 0001 |
+| `task_queue_meta` | (revision 0003, `+queue-meta-ddl+`, `queue-meta-revision-plist`, `migrations/0003-job-retention.lisp`) the `submit_seq` high-water mark, so ids are never reused after removal |
 
 - **Atomic claim.** Each changing operation is one transaction, and on
   SQLite it starts with `BEGIN IMMEDIATE`. So `claim-job` runs lease

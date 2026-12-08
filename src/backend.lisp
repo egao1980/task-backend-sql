@@ -177,6 +177,21 @@ VALUES (?, NULL, NULL, NULL, ?)"
    task)
   task)
 
+(defmethod task-protocol:delete-task-events ((journal sql-task-journal) task)
+  "Delete TASK's journal rows and its lease row. → the number of events."
+  (let* ((id (if (task-protocol:durable-task-p task)
+                 (task-protocol:durable-task-id task)
+                 task))
+         (table (%table-name (sql-journal-table journal)))
+         (row (%fetch journal (format nil "SELECT COUNT(*) AS n FROM ~a WHERE task_id = ?"
+                                      table)
+                      (list id))))
+    (%exec journal (format nil "DELETE FROM ~a WHERE task_id = ?" table) (list id))
+    (%exec journal (format nil "DELETE FROM ~a WHERE task_id = ?"
+                           (%table-name (sql-journal-lease-table journal)))
+           (list id))
+    (or (and row (%row-get row :n)) 0)))
+
 (defmethod task-protocol:compact-journal ((journal sql-task-journal) task)
   (let* ((id (if (task-protocol:durable-task-p task)
                  (task-protocol:durable-task-id task)
