@@ -391,6 +391,28 @@
              t)
         (and (task-protocol:journal-events journal id) t))))
 
+(defun %meta-value (queue name)
+  "task_queue_meta's VALUE for NAME, or NIL."
+  (getf (%sql-row queue "SELECT value FROM task_queue_meta WHERE name = ? LIMIT 1"
+                  (list name))
+        :value))
+
+(defun %submit-seq-high (queue)
+  "The largest SUBMIT_SEQ given out so far: the live rows' MAX, or the
+   high-water mark kept for removed jobs, whichever is larger (0 at first)."
+  (max (or (getf (%sql-row queue "SELECT MAX(submit_seq) AS m FROM task_job") :m) 0)
+       (or (%meta-value queue "submit_seq") 0)))
+
+(defun %keep-submit-seq-high (queue)
+  "Store the current high-water mark before rows are deleted (inside the
+   operation's transaction)."
+  (let ((high (%submit-seq-high queue)))
+    (if (%meta-value queue "submit_seq")
+        (%sql queue "UPDATE task_queue_meta SET value = ? WHERE name = 'submit_seq'"
+              (list high))
+        (%sql queue "INSERT INTO task_queue_meta (name, value) VALUES ('submit_seq', ?)"
+              (list high)))))
+
 (defun %fresh-job-id (queue n)
   "\"job-N\" from N upward, skipping ids in task_job or the journal (so
    the new job's seqs start at 1). Stateless: a reopened queue continues."
@@ -416,10 +438,7 @@
                    (setf resource-class name))))
       ;; Classes are never removed, so the name checked above stays valid.
       (%with-queue-transaction (queue)
-        (let* ((seq (1+ (or (getf (%sql-row queue "SELECT MAX(submit_seq) AS m
- FROM task_job")
-                                  :m)
-                            0)))
+        (let* ((seq (1+ (%submit-seq-high queue)))
                (id (%fresh-job-id queue seq)))
           (%sql queue "INSERT INTO task_job (id, submit_seq, kind, payload,
  priority, resource_class, state, submitted_at, updated_at, attempts,
@@ -605,6 +624,64 @@
                                                          (%cancel-why row)))))
                           (%transition queue row :queued :lease-expired now))
                       (%job-snapshot queue (getf row :id)))))))
+
+;;; Retention
+
+(defun %remove-job-row (queue id)
+  "Delete JOB-ID's row and events (inside the operation's transaction, after
+   %KEEP-SUBMIT-SEQ-HIGH) and end this object's subscriptions to it."
+  (%sql queue "DELETE FROM task_job WHERE id = ?" (list id))
+  (task-protocol:delete-task-events (task-protocol:job-queue-journal queue) id)
+  (dolist (sub (gethash id (%sql-queue-subscriptions queue)))
+    (setf (task-protocol:job-subscription-active-p sub) nil))
+  (remhash id (%sql-queue-subscriptions queue))
+  (setf (%sql-queue-dirty queue)
+        (remove id (%sql-queue-dirty queue) :test #'equal)))
+
+(defmethod task-protocol:remove-job ((queue sql-job-queue) job-id)
+  (%with-job (row queue job-id)
+    (let ((state (%state-keyword (getf row :state))))
+      (if (task-protocol:job-terminal-state-p state)
+          (let ((snapshot (%row->job row)))
+            (%keep-submit-seq-high queue)
+            (%remove-job-row queue job-id)
+            snapshot)
+          (restart-case (error 'task-protocol:job-state-error
+                               :job-id job-id :state state :operation :remove)
+            (continue ()
+              :report "Leave the job in the queue."
+              nil))))))
+
+(defmethod task-protocol:purge-jobs ((queue sql-job-queue) &key before state kind)
+  (let* ((terminal '(:completed :failed :canceled))
+         (states (if state
+                     (intersection (if (listp state) state (list state)) terminal)
+                     terminal))
+         (clauses (list (format nil "state IN (~{~a~^, ~})"
+                                (mapcar (constantly "?") states))))
+         (params (mapcar #'%state-text states)))
+    (when (null states)
+      (return-from task-protocol:purge-jobs 0))
+    (when before
+      (push "finished_at < ?" clauses)
+      (setf params (append params (list before))))
+    (when kind
+      (let ((texts (%encodable-texts (list kind))))
+        (unless texts
+          (return-from task-protocol:purge-jobs 0))
+        (push "kind = ?" clauses)
+        (setf params (append params (list (first texts))))))
+    (%with-queue-transaction (queue)
+      (let ((ids (mapcar (lambda (row) (getf row :id))
+                         (%sql queue (format nil "SELECT id FROM task_job
+ WHERE ~{~a~^ AND ~} ORDER BY submit_seq"
+                                             (reverse clauses))
+                               params))))
+        (when ids
+          (%keep-submit-seq-high queue)
+          (dolist (id ids)
+            (%remove-job-row queue id)))
+        (length ids)))))
 
 ;;; Events and subscriptions
 

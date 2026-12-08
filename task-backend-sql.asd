@@ -1,11 +1,11 @@
 (defsystem "task-backend-sql"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "sql-protocol journal, worker leases and job queue for task-protocol"
   :author "egao1980"
   :license "MIT"
   ;; bordeaux-threads: already in the graph through sql-protocol; the job
   ;; queue serializes its connection with a recursive lock.
-  :depends-on ((:version "task-protocol" "0.3.0") "sql-protocol"
+  :depends-on ((:version "task-protocol" "0.4.0") "sql-protocol"
                "bordeaux-threads")
   :properties (:cl-repo
                (:ci (:with ("sql-backend-sqlite3")
@@ -32,6 +32,7 @@
                (:file "conformance-admission-test")
                (:file "conformance-progress-test")
                (:file "conformance-conditions-test")
+               (:file "conformance-retention-test")
                (:file "queue-sql-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

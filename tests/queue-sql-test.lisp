@@ -53,7 +53,8 @@
 
 (defparameter +queue-schema-names+
   '("task_journal" "task_lease" "task_job" "task_resource_class"
-    "task_job_claim_idx" "task_job_class_idx" "task_job_lease_idx"))
+    "task_job_claim_idx" "task_job_class_idx" "task_job_lease_idx"
+    "task_queue_meta"))
 
 ;;; Schema and revision 0002 (given)
 
@@ -171,6 +172,8 @@
       (sql-protocol:execute c sql))
     (dolist (sql (getf (task-backend-sql:queue-revision-plist) :upgrade-sql))
       (sql-protocol:execute c sql))
+    (dolist (sql (getf (task-backend-sql:queue-meta-revision-plist) :upgrade-sql))
+      (sql-protocol:execute c sql))
     (let ((names (%schema-names c)))
       (dolist (n +queue-schema-names+)
         (ok (member n names :test #'string=) n)))
@@ -180,9 +183,12 @@
            (id (stack-task:submit-job q :k :resource-class :one :now 1)))
       (ok (equal id (%claimed q "w" :now 2)))
       (ok (eql 1 (stack-task:resource-class-usage q :one))))
+    (dolist (sql (getf (task-backend-sql:queue-meta-revision-plist) :downgrade-sql))
+      (sql-protocol:execute c sql))
     (dolist (sql (getf (task-backend-sql:queue-revision-plist) :downgrade-sql))
       (sql-protocol:execute c sql))
     (let ((names (%schema-names c)))
+      (ok (not (member "task_queue_meta" names :test #'string=)))
       (ok (not (member "task_job" names :test #'string=)))
       (ok (not (member "task_resource_class" names :test #'string=)))
       (ok (member "task_journal" names :test #'string=)))))

@@ -18,6 +18,10 @@
 ;;;                      drift from the job rows.
 ;;; task_journal         (revision 0001) carries every job event: the
 ;;;                      JOB-TRANSITIONs and JOB-PROGRESSes, task_id = job id.
+;;; task_queue_meta      (revision 0003) NAME → VALUE counters. "submit_seq"
+;;;                      is the largest SUBMIT_SEQ ever given out, kept when
+;;;                      jobs are removed (REMOVE-JOB, PURGE-JOBS), so ids
+;;;                      and FIFO keys are never reused.
 ;;;
 ;;; Column encodings
 ;;; ----------------
@@ -89,15 +93,34 @@
                              "DROP TABLE IF EXISTS task_resource_class"
                              "DROP TABLE IF EXISTS task_job")))
 
+(defparameter +queue-meta-revision-id+ "0003")
+(defparameter +queue-meta-revision-name+ "job-retention")
+
+(defparameter +queue-meta-ddl+
+  "CREATE TABLE IF NOT EXISTS task_queue_meta (
+  name TEXT NOT NULL PRIMARY KEY,
+  value BIGINT NOT NULL
+)")
+
+(defun queue-meta-revision-plist ()
+  "sql-migrate-shaped metadata of revision 0003 (job retention: the
+   submit_seq high-water mark), on top of 0002."
+  (list :id +queue-meta-revision-id+
+        :name +queue-meta-revision-name+
+        :down-revision +queue-revision-id+
+        :upgrade-sql (list +queue-meta-ddl+)
+        :downgrade-sql (list "DROP TABLE IF EXISTS task_queue_meta")))
+
 (defgeneric ensure-queue-schema (target)
   (:documentation
-   "Apply revisions 0001 and 0002 idempotently (CREATE … IF NOT EXISTS) on
+   "Apply revisions 0001, 0002 and 0003 idempotently (CREATE … IF NOT EXISTS) on
     TARGET, a SQL-PROTOCOL:SQL-CONNECTION or a SQL-JOB-QUEUE (its
     connection). → TARGET."))
 
 (defmethod ensure-queue-schema ((connection sql-protocol:sql-connection))
   (dolist (sql (append (getf (journal-revision-plist) :upgrade-sql)
-                       (getf (queue-revision-plist) :upgrade-sql)))
+                       (getf (queue-revision-plist) :upgrade-sql)
+                       (getf (queue-meta-revision-plist) :upgrade-sql)))
     (sql-protocol:execute connection sql))
   connection)
 

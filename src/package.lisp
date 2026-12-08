@@ -42,6 +42,10 @@
            #:+queue-revision-id+
            #:+queue-revision-name+
            #:queue-revision-plist
+           #:+queue-meta-ddl+
+           #:+queue-meta-revision-id+
+           #:+queue-meta-revision-name+
+           #:queue-meta-revision-plist
            #:ensure-queue-schema
 
            #:encode-value
