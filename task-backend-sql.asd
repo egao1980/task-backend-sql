@@ -1,7 +1,7 @@
 (defsystem "task-backend-sql"
   :version "0.3.0"
   :description "sql-protocol journal, worker leases and job queue for task-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   ;; bordeaux-threads: already in the graph through sql-protocol; the job
   ;; queue serializes its connection with a recursive lock.
