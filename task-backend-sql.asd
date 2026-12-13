@@ -1,5 +1,5 @@
 (defsystem "task-backend-sql"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "sql-protocol journal, worker leases and job queue for task-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -21,7 +21,7 @@
 
 (defsystem "task-backend-sql/tests"
   :depends-on ("task-backend-sql" "sql-backend-sqlite3" "rove"
-               "bordeaux-threads")
+               "bordeaux-threads" "serdes-protocol")
   :pathname "tests"
   :serial t
   :components ((:file "package")

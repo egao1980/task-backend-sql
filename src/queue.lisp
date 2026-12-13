@@ -543,24 +543,44 @@
           (and (plusp kind-count)
                (make-list kind-count :initial-element "?"))))
 
+(defun %claim-work-p (queue now texts admit)
+  "T when a claim at NOW could change anything: a lease has expired, or
+   (ADMIT true) a job passes the claim predicate for TEXTS (NIL: no kind
+   filter). One read in autocommit; no write lock is taken."
+  (let ((row (%sql-row queue
+                       (format nil "SELECT (EXISTS (SELECT 1 FROM task_job
+ WHERE state = 'running' AND lease_until IS NOT NULL AND lease_until < ?)~@[
+ OR EXISTS (~a)~]) AS ready"
+                               (and admit (%claim-sql (length texts))))
+                       (cons now (and admit texts)))))
+    (eql 1 (getf row :ready))))
+
 (defmethod task-protocol:claim-job ((queue sql-job-queue) worker-id
                                     &key kinds now lease-seconds)
   (let* ((now (%now now))
          (lease-seconds (or lease-seconds 30))
-         (texts (%encodable-texts kinds)))
-    ;; One transaction: expire, scan, count usage, admit, update, journal.
-    (%with-queue-transaction (queue)
-      (task-protocol:expire-job-leases queue :now now)
-      (unless (and kinds (null texts))
-        (let ((row (%sql-row queue (%claim-sql (length texts)) texts)))
-          (when row
-            (%transition queue row :running :claimed now
-                         :worker-id worker-id
-                         :set (list (cons "worker_id" worker-id)
-                                    (cons "lease_until" (+ now lease-seconds))
-                                    (cons "started_at" now)
-                                    (cons "attempts" (1+ (getf row :attempts)))))
-            (%job-snapshot queue (getf row :id))))))))
+         (texts (%encodable-texts kinds))
+         (no-kind (and kinds (null texts))))
+    (%with-queue-lock (queue)
+      ;; Nothing to expire or admit: answer from a read. Idle pollers then
+      ;; never queue for the write lock, so they can't starve writers that
+      ;; wait in SQLite's busy handler (#9). Inside an open transaction the
+      ;; read is pointless: go straight on.
+      (when (or (%sql-queue-in-transaction-p queue)
+                (%claim-work-p queue now texts (not no-kind)))
+        ;; One transaction: expire, scan, count usage, admit, update, journal.
+        (%with-queue-transaction (queue)
+          (task-protocol:expire-job-leases queue :now now)
+          (unless no-kind
+            (let ((row (%sql-row queue (%claim-sql (length texts)) texts)))
+              (when row
+                (%transition queue row :running :claimed now
+                             :worker-id worker-id
+                             :set (list (cons "worker_id" worker-id)
+                                        (cons "lease_until" (+ now lease-seconds))
+                                        (cons "started_at" now)
+                                        (cons "attempts" (1+ (getf row :attempts)))))
+                (%job-snapshot queue (getf row :id))))))))))
 
 (defmethod task-protocol:heartbeat-job ((queue sql-job-queue) job-id worker-id
                                         &key now lease-seconds)

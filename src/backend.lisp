@@ -16,32 +16,32 @@
   (typep x 'sql-task-journal))
 
 (defun encode-event (event)
-  "Serialize EVENT via task-protocol 0.2.1 ENCODE-EVENT.
+  "Serialize EVENT via task-protocol ENCODE-EVENT.
 
-   When serdes/json is bound, persist :json-object (hash-table → JSON object).
-   encode-payload of a keyword plist would become a JSON array, which
-   DECODE-EVENT refuses to guess as a plist. Without JSON, prin1 the
-   sexp-plist so tests stay connection-free."
-  (if (%json-wire-p)
-      (task-protocol:encode-payload
-       (task-protocol:encode-event event :codec :json-object))
+   A JSON object (:json-object codec through ENCODE-PAYLOAD) when the image
+   can encode JSON; else the prin1'd :sexp-plist. The JSON text is kept
+   only when it is an object: ENCODE-PAYLOAD falls back to printing the
+   hash table (#<...>) when serdes-protocol is loaded without a JSON
+   backend, which no reader can decode (#9). DECODE-EVENT reads both."
+  (or (%json-object-text
+       (task-protocol:encode-payload
+        (task-protocol:encode-event event :codec :json-object)))
       (with-standard-io-syntax
-        (let ((*print-readably* nil)
-              (*print-circle* t)
-              (*print-pretty* nil)
-              (*package* (find-package :cl)))
-          (prin1-to-string
-           (task-protocol:encode-event event :codec :sexp-plist))))))
+          (let ((*print-readably* nil)
+                (*print-circle* t)
+                (*print-pretty* nil)
+                (*package* (find-package :cl)))
+            (prin1-to-string
+             (task-protocol:encode-event event :codec :sexp-plist))))))
 
-(defun %json-wire-p ()
-  "T when ENCODE-PAYLOAD would emit JSON (serdes *serdes-format* = :json)."
-  (let* ((pkg (find-package '#:serdes-protocol))
-         (fmt (and pkg (find-symbol "*SERDES-FORMAT*" pkg))))
-    (and fmt (boundp fmt)
-         (let ((v (symbol-value fmt)))
-           (or (eq v :json)
-               (and (symbolp v)
-                    (equal (symbol-name v) "JSON")))))))
+(defun %json-object-text (text)
+  "TEXT when it is a JSON object (starts with {), else NIL."
+  (and (stringp text)
+       (let ((start (position-if-not (lambda (c)
+                                       (member c '(#\Space #\Tab #\Newline #\Return)))
+                                     text)))
+         (and start (char= (char text start) #\{)))
+       text))
 
 (defun decode-event (payload)
   "Rehydrate a TASK-EVENT via task-protocol DECODE-EVENT.

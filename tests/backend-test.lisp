@@ -40,6 +40,25 @@
     (ok (equal (list :n 2 :ok t) (task-protocol:step-result copy)))
     (ok (equal "k" (task-protocol:step-idempotency-key copy)))))
 
+(deftest encode-decode-event-roundtrip-serdes-without-json-backend
+  ;; serdes-protocol loaded, *SERDES-FORMAT* :JSON, no JSON backend (the
+  ;; ECL CI image, #9): the event must still round-trip.
+  (let ((serdes-protocol:*serdes-format* :json)
+        (serdes-protocol:*serdes-backend* nil)
+        (serdes-protocol:*serdes-formats* (make-hash-table :test 'eq)))
+    (let* ((ev (make-instance 'task-protocol:step-completed
+                              :task-id "t1"
+                              :seq 3
+                              :name "step"
+                              :result (list :n 2 :ok t)
+                              :idempotency-key "k"))
+           (text (task-backend-sql:encode-event ev))
+           (copy (task-backend-sql:decode-event text)))
+      (ok (stringp text))
+      (ok (not (search "#<" text)))
+      (ok (typep copy 'task-protocol:step-completed))
+      (ok (equal (list :n 2 :ok t) (task-protocol:step-result copy))))))
+
 (deftest decode-event-does-not-guess-vector-plist
   "H5: even-length string vectors are arrays, not objects."
   (ok (signals (task-backend-sql:decode-event #("TYPE" "TASK-STARTED"))
