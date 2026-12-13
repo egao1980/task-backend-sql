@@ -21,6 +21,17 @@ SQL journal, worker leases and job queue for [`task-protocol`](https://github.co
 | `migrations/0001-task-journal.lisp` | sql-migrate-shaped revision metadata (`make-journal-revision`) — register when `sql-orm` + `sql-migrate` are loaded. sql-migrate 0.1.0 is in-memory `script-directory`, not a file runner. |
 | `claim-task` / `heartbeat` / `release-task` | SQLite-friendly expired-lease claim (no `SKIP LOCKED`). Postgres `SELECT … FOR UPDATE SKIP LOCKED` is a TODO. |
 
+## 0.3.1: ECL fixes
+
+- `encode-event` keeps JSON only when the image really encodes a JSON
+  object; else it stores the readable plist. Before, serdes-protocol
+  loaded without a JSON backend stored `#<HASH-TABLE …>`, which no reader
+  decodes.
+- `claim-job` with nothing to expire or admit answers from one read and
+  takes no write lock, so idle pollers don't starve writers waiting in
+  SQLite's busy handler. Issue
+  [#9](https://github.com/egao1980/task-backend-sql/issues/9).
+
 ## 0.3.0: job retention
 
 - `remove-job` and `purge-jobs` (task-protocol 0.4.0) delete the `task_job`

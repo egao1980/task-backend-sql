@@ -267,6 +267,30 @@
           (ok (equal (list a b c d)
                      (mapcar #'stack-task:job-id (stack-task:list-jobs q2)))))))))
 
+(deftest sql-idle-claim-takes-no-write-lock
+  ;; Nothing claimable: CLAIM-JOB answers NIL from a read and never waits
+  ;; for the write lock, so idle pollers don't starve writers (#9).
+  (%with-temp-db (path)
+    (let* ((holder (%file-queue path :resource-classes '((:heavy 1))))
+           (poller (%file-queue path :ensure-schema nil :busy-timeout 0))
+           (lock-conn (task-backend-sql:sql-job-queue-connection holder)))
+      (let ((running (stack-task:submit-job holder :work :resource-class :heavy
+                                            :now 1)))
+        (stack-task:submit-job holder :work :resource-class :heavy :now 1)
+        (ok (equal running (stack-task:job-id
+                            (stack-task:claim-job holder "w0" :now 2)))))
+      (sql-protocol:execute lock-conn "BEGIN IMMEDIATE")
+      (unwind-protect
+           (progn
+             ;; Queued job blocked by its class limit; no lease expired.
+             (ok (null (stack-task:claim-job poller "w1" :now 3)))
+             (ok (null (stack-task:claim-job poller "w1" :kinds '(:other)
+                                                         :now 3)))
+             ;; Lease expired: the claim must write, and the lock is held.
+             (ok (signals (stack-task:claim-job poller "w1" :now 100)
+                          'sql-protocol:sql-busy-error)))
+        (sql-protocol:execute lock-conn "ROLLBACK")))))
+
 (deftest sql-concurrent-connections-never-exceed-limits
   ;; Each worker thread has its own connection and queue object over one
   ;; SQLite file: admission is atomic in the database, not in the image.
