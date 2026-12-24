@@ -20,7 +20,8 @@
   :in-order-to ((test-op (test-op "task-backend-sql/tests"))))
 
 (defsystem "task-backend-sql/tests"
-  :depends-on ("task-backend-sql" "sql-backend-sqlite3" "rove"
+  :depends-on ("task-backend-sql" "sql-backend-sqlite3" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                "bordeaux-threads" "serdes-protocol")
   :pathname "tests"
   :serial t
