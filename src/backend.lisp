@@ -1,7 +1,8 @@
 (in-package #:task-backend-sql)
 
 (defclass sql-task-journal ()
-  ((connection :initarg :connection :accessor sql-journal-connection)
+  ((lock :reader journal-lock :initform (bt:make-lock "SQL task journal"))
+   (connection :initarg :connection :accessor sql-journal-connection)
    (table :initarg :table :accessor sql-journal-table :initform "task_journal")
    (lease-table :initarg :lease-table :accessor sql-journal-lease-table
                 :initform "task_lease")
@@ -112,48 +113,50 @@ VALUES (?, NULL, NULL, NULL, ?)"
            (list task-id (string-downcase (symbol-name status))))))
 
 (defmethod task-protocol:append-event ((journal sql-task-journal) event)
-  (let* ((id (or (task-protocol:event-task-id event)
-                 (and task-protocol:*task*
-                      (task-protocol:durable-task-id task-protocol:*task*))))
-         (seq (or (task-protocol:event-seq event)
-                  (1+ (%max-seq journal id))))
-         (table (%table-name (sql-journal-table journal))))
-    (unless id
-      (error 'task-protocol:task-error :message "event has no task-id"))
-    (setf (task-protocol:event-task-id event) id
-          (task-protocol:event-seq event) seq)
-    (%exec journal
-           (format nil "INSERT INTO ~a (task_id, seq, type, payload) VALUES (?, ?, ?, ?)"
-                   table)
-           (list id
-                 seq
-                 (string-downcase
-                  (symbol-name (task-protocol:event-type-keyword event)))
-                 (encode-event event)))
-    (when (typep event 'task-protocol:task-started)
-      (%upsert-lease-status journal id :running))
-    (when (typep event 'task-protocol:task-completed)
-      (%upsert-lease-status journal id :completed))
-    (when (typep event 'task-protocol:task-failed)
-      (%upsert-lease-status journal id
-                            (if (eq (task-protocol:event-reason event) :canceled)
-                                :canceled
-                                :failed)))
-    event))
+  (bt:with-lock-held ((journal-lock journal))
+    (let* ((id (or (task-protocol:event-task-id event)
+                   (and task-protocol:*task*
+                        (task-protocol:durable-task-id task-protocol:*task*))))
+           (seq (or (task-protocol:event-seq event)
+                    (1+ (%max-seq journal id))))
+           (table (%table-name (sql-journal-table journal))))
+      (unless id
+        (error 'task-protocol:task-error :message "event has no task-id"))
+      (setf (task-protocol:event-task-id event) id
+            (task-protocol:event-seq event) seq)
+      (%exec journal
+             (format nil "INSERT INTO ~a (task_id, seq, type, payload) VALUES (?, ?, ?, ?)"
+                     table)
+             (list id
+                   seq
+                   (string-downcase
+                    (symbol-name (task-protocol:event-type-keyword event)))
+                   (encode-event event)))
+      (when (typep event 'task-protocol:task-started)
+        (%upsert-lease-status journal id :running))
+      (when (typep event 'task-protocol:task-completed)
+        (%upsert-lease-status journal id :completed))
+      (when (typep event 'task-protocol:task-failed)
+        (%upsert-lease-status journal id
+                              (if (eq (task-protocol:event-reason event) :canceled)
+                                  :canceled
+                                  :failed)))
+      event)))
 
 (defmethod task-protocol:journal-events ((journal sql-task-journal) task)
-  (let* ((id (if (task-protocol:durable-task-p task)
-                 (task-protocol:durable-task-id task)
-                 task))
-         (rows (%fetch-all
-                journal
-                (format nil "SELECT task_id, seq, type, payload FROM ~a
- WHERE task_id = ? ORDER BY seq"
-                        (%table-name (sql-journal-table journal)))
-                (list id))))
-    (mapcar (lambda (row)
-              (decode-event (%row-get row :payload)))
-            rows)))
+  (bt:with-lock-held ((journal-lock journal))
+    (let* ((id (if (task-protocol:durable-task-p task)
+                   (task-protocol:durable-task-id task)
+                   task))
+           (rows (%fetch-all
+                  journal
+                  (format nil "SELECT task_id, seq, type, payload FROM ~a
+   WHERE task_id = ? ORDER BY seq"
+                          (%table-name (sql-journal-table journal)))
+                  (list id))))
+      (mapcar (lambda (row)
+                (decode-event (%row-get row :payload)))
+              rows))))
 
 (defmethod task-protocol:journal-task-ids ((journal sql-task-journal))
   (mapcar (lambda (row) (%row-get row :task_id))
@@ -191,6 +194,21 @@ VALUES (?, NULL, NULL, NULL, ?)"
                            (%table-name (sql-journal-lease-table journal)))
            (list id))
     (or (and row (%row-get row :n)) 0)))
+
+(defmethod task-protocol:delete-task-events-before ((journal sql-task-journal) task seq)
+  "Delete one prefix atomically. With no rows left, numbering restarts at 1."
+  (check-type seq integer)
+  (let ((id (if (task-protocol:durable-task-p task)
+                (task-protocol:durable-task-id task)
+                task))
+        (table (%table-name (sql-journal-table journal))))
+    ;; RETURNING counts exactly this statement's deletions, even when
+    ;; another connection writes to the table.
+    (bt:with-lock-held ((journal-lock journal))
+      (length (%fetch-all journal
+                          (format nil "DELETE FROM ~a WHERE task_id = ? AND seq < ? RETURNING seq"
+                                  table)
+                          (list id seq))))))
 
 (defmethod task-protocol:compact-journal ((journal sql-task-journal) task)
   (let* ((id (if (task-protocol:durable-task-p task)
