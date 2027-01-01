@@ -1,6 +1,6 @@
 # task-backend-sql
 
-SQL journal, worker leases and job queue for [`task-protocol`](https://github.com/egao1980/task-protocol) (`stack-task`). Depends on `task-protocol` (0.3.0 or later), `sql-protocol` and `bordeaux-threads` (already in the graph through `sql-protocol`).
+SQL journal, worker leases and job queue for [`task-protocol`](https://github.com/egao1980/task-protocol) (`stack-task`). Depends on `task-protocol` (0.10.0 or later), `sql-protocol` and `bordeaux-threads` (already in the graph through `sql-protocol`).
 
 ```lisp
 (asdf:load-system "task-backend-sql")
@@ -16,10 +16,13 @@ SQL journal, worker leases and job queue for [`task-protocol`](https://github.co
 | Piece | Notes |
 |-------|--------|
 | `sql-task-journal` | Implements `append-event` / `replay-journal` on table `(task_id, seq, type, payload)` |
+| `stack-task:delete-task-events-before` | Removes events below the snapshot sequence and returns the number removed. Requires SQL `DELETE … RETURNING` (SQLite 3.35+ or PostgreSQL). |
 | `+journal-ddl+` / `+lease-ddl+` | Wave-1 schema source of truth |
 | `ensure-journal-schema` | `CREATE TABLE IF NOT EXISTS` via `sql-protocol:execute` |
 | `migrations/0001-task-journal.lisp` | sql-migrate-shaped revision metadata (`make-journal-revision`) — register when `sql-orm` + `sql-migrate` are loaded. sql-migrate 0.1.0 is in-memory `script-directory`, not a file runner. |
 | `claim-task` / `heartbeat` / `release-task` | SQLite-friendly expired-lease claim (no `SKIP LOCKED`). Postgres `SELECT … FOR UPDATE SKIP LOCKED` is a TODO. |
+
+To compact a task, append the snapshot and pass its sequence number to `delete-task-events-before`. The snapshot keeps its number. A repeated call returns zero. If you pass a cutoff beyond the last event, the next automatic sequence starts at 1. Share one journal instance among concurrent writers so sequence allocation and insertion use the same lock.
 
 ## 0.3.1: ECL fixes
 
